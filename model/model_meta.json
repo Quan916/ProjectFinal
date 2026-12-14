@@ -1,0 +1,47 @@
+{
+  "district_levels": [
+    "Quận Gò Vấp",
+    "Quận Thủ Đức",
+    "Quận Tân Bình",
+    "Quận Bình Thạnh",
+    "Huyện Củ Chi",
+    "Quận 2",
+    "Không rõ",
+    "Quận Bình Tân",
+    "Quận Tân Phú",
+    "Quận 9",
+    "Quận 3",
+    "Huyện Nhà Bè"
+  ],
+  "room_levels": [
+    "khac"
+  ],
+  "feature_columns": [
+    "area_m2",
+    "log_area",
+    "lat",
+    "lng",
+    "dist_center_km",
+    "has_dieu_hoa",
+    "has_may_giat",
+    "has_noi_that",
+    "has_cho_xe",
+    "district_Quận Gò Vấp",
+    "district_Quận Thủ Đức",
+    "district_Quận Tân Bình",
+    "district_Quận Bình Thạnh",
+    "district_Huyện Củ Chi",
+    "district_Quận 2",
+    "district_Không rõ",
+    "district_Quận Bình Tân",
+    "district_Quận Tân Phú",
+    "district_Quận 9",
+    "district_Quận 3",
+    "district_Huyện Nhà Bè",
+    "room_khac"
+  ],
+  "y_mu": 15.764233787195922,
+  "y_sd": 0.7999769073526727,
+  "n_train": 413,
+  "trained_at": "2026-12-13 05:51"
+}

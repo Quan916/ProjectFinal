@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tìm kiếm phòng trọ – Nhóm 8</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-in">
+      <div>
+        <h1>Tìm kiếm phòng trọ theo yêu cầu</h1>
+        <p class="sub">Lọc phòng trọ từ dữ liệu LeaseMap · Nhóm 8 · 71DAEE10012</p>
+      </div>
+      <span id="status" class="badge badge-wait">Đang kết nối…</span>
+    </div>
+  </header>
+
+  <main class="wrap grid">
+    <section class="card">
+      <h2>Bộ lọc tìm kiếm</h2>
+      <form id="form" novalidate>
+        <label>Từ khóa (địa chỉ, tên đường, tiêu đề)
+          <input id="q" type="text" placeholder="Ví dụ: Quận 7, Tân An, Lavilla...">
+        </label>
+
+        <div class="row">
+          <label>Quận / khu vực
+            <select id="district"><option value="">— Tất cả khu vực —</option></select>
+          </label>
+          <label>Sắp xếp theo
+            <select id="sort">
+              <option value="relevance" selected>Phù hợp nhất</option>
+              <option value="price_asc">Giá thấp → cao</option>
+              <option value="price_desc">Giá cao → thấp</option>
+              <option value="area_desc">Diện tích lớn → nhỏ</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="row">
+          <label>Giá từ (triệu/tháng)
+            <input id="min_price" type="number" min="0" step="0.5" placeholder="0">
+          </label>
+          <label>Giá tối đa (triệu/tháng)
+            <input id="max_price" type="number" min="0" step="0.5" placeholder="Không giới hạn">
+          </label>
+        </div>
+
+        <label>Diện tích tối thiểu (m²)
+          <input id="min_area" type="number" min="0" max="300" step="1" placeholder="Tất cả">
+        </label>
+
+        <fieldset>
+          <legend>Tiện ích</legend>
+          <label class="chk"><input type="checkbox" id="dieu_hoa"> Điều hòa / máy lạnh</label>
+          <label class="chk"><input type="checkbox" id="may_giat"> Máy giặt</label>
+          <label class="chk"><input type="checkbox" id="noi_that"> Nội thất</label>
+          <label class="chk"><input type="checkbox" id="cho_xe"> Chỗ để xe</label>
+        </fieldset>
+
+        <div class="btn-row">
+          <button id="btn" type="submit">Tìm phòng trọ</button>
+          <button id="reset-btn" type="button" class="btn-sec">Đặt lại</button>
+        </div>
+        <p id="error" class="error" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <section class="card map-card">
+      <div class="map-head">
+        <h2>Bản đồ phòng trọ</h2>
+        <div class="legend">
+          <span><i class="dot lo"></i>rẻ</span><span><i class="dot mid"></i>trung bình</span><span><i class="dot hi"></i>cao</span>
+        </div>
+      </div>
+      <div id="map" aria-label="Bản đồ"></div>
+      <p id="map-note" class="hint" hidden></p>
+    </section>
+
+    <section class="card wide" id="results-card">
+      <div class="map-head">
+        <h2>Kết quả tìm kiếm</h2>
+        <span id="results-count" class="muted">Đang tải…</span>
+      </div>
+      <div id="results-list" class="results-grid"></div>
+    </section>
+
+    <section class="card wide">
+      <h2>Giá thuê trung bình theo khu vực</h2>
+      <p id="stats-sum" class="muted"></p>
+      <div id="bars" class="bars"></div>
+    </section>
+  </main>
+
+  <footer class="wrap foot">Dữ liệu thu thập từ LeaseMap, mang tính tham khảo.</footer>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

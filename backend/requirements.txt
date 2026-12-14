@@ -1,0 +1,7 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pandas>=2.0
+numpy
+scikit-learn
+joblib
+tensorflow>=2.15
