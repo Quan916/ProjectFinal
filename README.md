@@ -3,9 +3,9 @@
 **Học phần:** Phân tích dữ liệu trong môi trường doanh nghiệp (`71DAEE10012`) · Học kỳ 1, Năm học 2026–2027  
 **Giảng viên hướng dẫn:** PGS. TS. Đặng Trần Khánh  
 **Nhóm thực hiện:** Nhóm 8 — Trường Đại học Văn Lang  
-- **Phan Duy Quân** (Thu thập dữ liệu, làm sạch, xây dựng mô hình học sâu DNN)
-- **Trần Thị Diễm Kiều** (Phân tích khám phá EDA, kiểm định thống kê, phân cụm K-Means)
-- **Phạm Tường Quyên** (Kiểm thử phần mềm, đánh giá chất lượng, tổng hợp báo cáo & slide)
+- **Phan Duy Quân** (Toàn bộ quy trình dữ liệu & mô hình trên Notebook Python: thu thập thô, làm sạch, huấn luyện DNN, phân tích/K-Means; viết Phần 3 & 5 Báo cáo kỹ thuật; cùng nhóm thực hiện các buổi GL)
+- **Trần Thị Diễm Kiều** (Xây dựng Backend API FastAPI & kết nối mô hình; viết Phần 2 & 4 Báo cáo kỹ thuật; cùng nhóm thực hiện các buổi GL)
+- **Phạm Tường Quyên** (Xây dựng Frontend HTML/CSS/JS + Leaflet, kiểm thử phần mềm; viết Phần 1, 6, 7 & tổng hợp Báo cáo kỹ thuật, Slide; cùng nhóm thực hiện các buổi GL)
 
 ---
 
