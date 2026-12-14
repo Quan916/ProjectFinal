@@ -1,4 +1,3 @@
-# model/predict_dnn.py
 import json
 from pathlib import Path
 import joblib
@@ -12,7 +11,6 @@ _model = None
 _scaler = None
 _meta = None
 
-
 def load_artifacts():
     global _model, _scaler, _meta
     if _model is None:
@@ -22,18 +20,16 @@ def load_artifacts():
             _meta = json.load(f)
     return _model, _scaler, _meta
 
-
 def haversine_km(lat1, lng1, lat2, lng2):
     p1, p2 = np.radians(lat1), np.radians(lat2)
     dphi, dl = p2 - p1, np.radians(lng2 - lng1)
     h = np.sin(dphi / 2) ** 2 + np.cos(p1) * np.cos(p2) * np.sin(dl / 2) ** 2
     return 2 * 6371.0 * np.arcsin(np.sqrt(h))
 
-
 def predict_price(data: dict) -> tuple[float, float]:
     model, scaler, meta = load_artifacts()
 
-    center = (10.7725, 106.6980)  # Tọa độ trung tâm TP.HCM
+    center = (10.7725, 106.6980)
     row = pd.DataFrame([data])
 
     X = pd.DataFrame(index=row.index)

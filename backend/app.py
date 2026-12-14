@@ -1,4 +1,3 @@
-# backend/app.py
 import json
 import logging
 import sys
@@ -34,7 +33,6 @@ def load_predictor():
     with _model_lock:
         if _predictor is not None:
             return _predictor
-        # Đồng bộ đúng tên file sinh ra từ notebook 02
         needed = ["predict_dnn.py", "dnn_price_model.keras", "scaler.pkl", "model_meta.json"]
         missing = [f for f in needed if not (MODEL_DIR / f).exists()]
         if missing:
@@ -177,7 +175,6 @@ def listings(district: Optional[str] = None, limit: int = Query(500, ge=1, le=30
     cols = [c for c in ("title", "address", "district", "price_vnd", "area_m2", "lat", "lng", "url") if c in df]
     return json.loads(df[cols].to_json(orient="records", force_ascii=False))
 
-
 def _haversine_series(lat1, lng1, lat2_s, lng2_s):
     p1 = np.radians(lat1)
     p2 = np.radians(lat2_s.astype(float))
@@ -186,13 +183,11 @@ def _haversine_series(lat1, lng1, lat2_s, lng2_s):
     h = np.sin(dphi / 2) ** 2 + np.cos(p1) * np.cos(p2) * np.sin(dl / 2) ** 2
     return 2 * 6371.0 * np.arcsin(np.sqrt(h))
 
-
 def _norm_text(s: str) -> str:
     s = str(s or "").replace("đ", "d").replace("Đ", "D")
     s = unicodedata.normalize("NFD", s)
     s = "".join(c for c in s if unicodedata.category(c) != "Mn")
     return " ".join(s.lower().split())
-
 
 def _text_score(query_norm: str, hay_norm: str) -> float:
     if not query_norm:
@@ -206,10 +201,8 @@ def _text_score(query_norm: str, hay_norm: str) -> float:
     token_ratio = matched / len(tokens)
     if token_ratio > 0:
         return 0.4 + 0.55 * token_ratio
-    # Fuzzy fallback for minor typos against words in haystack
     best_sim = max((SequenceMatcher(None, query_norm, w).ratio() for w in hay_norm.split()), default=0.0)
     return best_sim if best_sim >= 0.65 else 0.0
-
 
 @app.get("/api/search")
 def search(
@@ -293,7 +286,7 @@ def search(
                 lo_a = min_area if (min_area is not None and min_area > 0) else 0.0
                 hi_a = max_area if (max_area is not None and max_area > 0) else float("inf")
                 if a <= 0:
-                    pts += 0.25  # dữ liệu chưa ghi diện tích vẫn giữ điểm tham chiếu nhẹ
+                    pts += 0.25
                 elif lo_a <= a <= hi_a:
                     pts += 1.0
                 elif a < lo_a and lo_a > 0 and a >= lo_a * 0.7:

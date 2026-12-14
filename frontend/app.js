@@ -10,7 +10,7 @@ const fmtN = (v) => Math.round(v).toLocaleString("vi-VN");
 async function api(path, opts) {
   const res = await fetch(API_BASE + path, opts);
   let data = null;
-  try { data = await res.json(); } catch (_) { /* không phải JSON */ }
+  try { data = await res.json(); } catch (_) {  }
   if (!res.ok) {
     let msg = data && data.detail;
     if (Array.isArray(msg)) msg = msg.map((e) => `${(e.loc || []).slice(-1)[0]}: ${e.msg}`).join("; ");
@@ -19,7 +19,6 @@ async function api(path, opts) {
   return data;
 }
 
-// ------------------------------------------------------------------ bản đồ
 let map = null, markersLayer = null, markerMap = new Map();
 
 function initMap() {
@@ -44,7 +43,7 @@ function popupNode(it) {
   const b = document.createElement("b"); b.textContent = `${fmtM(it.price_vnd)} triệu · ${areaTxt}`;
   box.append(b, document.createElement("br"));
   box.append(document.createTextNode(it.address || it.title || ""));
-  if (it.url && /^https?:\/\//.test(it.url)) {
+  if (it.url && /^https?:\/\//i.test(it.url)) {
     box.append(document.createElement("br"));
     const a = document.createElement("a"); a.href = it.url; a.target = "_blank"; a.rel = "noopener noreferrer";
     a.textContent = "Xem tin"; box.append(a);
@@ -72,7 +71,6 @@ function renderMapResults(items) {
   if (bounds.length) map.fitBounds(bounds, { padding: [30, 30], maxZoom: 14 });
 }
 
-// ------------------------------------------------------------------ kết quả tìm kiếm
 function renderResults(res) {
   const list = $("results-list");
   list.replaceChildren();
@@ -135,7 +133,7 @@ function renderResults(res) {
       });
       actions.append(mapBtn);
     }
-    if (it.url && /^https?:\/\//.test(it.url)) {
+    if (it.url && /^https?:\/\//i.test(it.url)) {
       const a = document.createElement("a");
       a.href = it.url; a.target = "_blank"; a.rel = "noopener noreferrer";
       a.textContent = "Xem tin gốc";
@@ -151,7 +149,6 @@ function renderResults(res) {
   renderMapResults(items);
 }
 
-// ------------------------------------------------------------------ thống kê
 function renderStats(s) {
   const bars = $("bars"); bars.replaceChildren();
   if (!s.n) { $("stats-sum").textContent = "Chưa có dữ liệu (data/phongtro_clean.csv)."; return; }
@@ -172,7 +169,6 @@ function fillSelect(sel, values) {
   values.forEach((v) => { const o = document.createElement("option"); o.value = v; o.textContent = v; sel.append(o); });
 }
 
-// ------------------------------------------------------------------ tìm kiếm
 function buildSearchParams() {
   const p = new URLSearchParams();
   const q = $("q").value.trim();
@@ -214,7 +210,6 @@ function resetFilters() {
   runSearch();
 }
 
-// ------------------------------------------------------------------ khởi động
 async function init() {
   initMap();
   $("form").addEventListener("submit", runSearch);
