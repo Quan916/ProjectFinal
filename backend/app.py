@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import sys
@@ -59,6 +60,7 @@ def read_json(path: Path, default=None):
         return default
 
 _data_cache = {"mtime": None, "df": None}
+_refresh_lock = threading.Lock()
 
 def load_listings() -> pd.DataFrame:
     if not DATA_CSV.exists():
@@ -81,8 +83,9 @@ def load_listings() -> pd.DataFrame:
         _data_cache["mtime"] = mtime
     return _data_cache["df"]
 
-def district_stats() -> list[dict]:
-    df = load_listings()
+def district_stats(df: Optional[pd.DataFrame] = None) -> list[dict]:
+    if df is None:
+        df = load_listings()
     if df.empty or "district" not in df:
         return []
     g = df.groupby("district").agg(
@@ -119,6 +122,25 @@ def health():
     return {"status": "ok" if _predictor is not None else "model_not_loaded",
             "model_loaded": _predictor is not None, "error": _model_error,
             "n_listings": int(len(load_listings()))}
+
+
+@app.post("/api/refresh")
+async def refresh_data():
+    if not _refresh_lock.acquire(blocking=False):
+        raise HTTPException(409, "Đang cập nhật dữ liệu, vui lòng đợi...")
+    try:
+        try:
+            from .scraper import refresh_leasemap_data
+        except ImportError:
+            from scraper import refresh_leasemap_data
+        stats = await asyncio.to_thread(refresh_leasemap_data, DATA_CSV.parent)
+        n_listings = int(len(load_listings()))
+        return {"status": "ok", "n_listings": n_listings, **stats}
+    except Exception as e:
+        log.exception("Lỗi cập nhật dữ liệu")
+        raise HTTPException(502, f"Không cập nhật được dữ liệu: {e}")
+    finally:
+        _refresh_lock.release()
 
 @app.get("/api/meta")
 def meta():
@@ -163,6 +185,107 @@ def stats():
             "median_price": float(df["price_vnd"].median()),
             "mean_area": float(df["area_m2"].mean()), "districts": district_stats()}
 
+@app.get("/api/analytics")
+def analytics(
+    q: Optional[str] = Query(None, max_length=120),
+    district: Optional[str] = Query(None, max_length=60),
+    min_price: Optional[float] = Query(None, ge=0),
+    max_price: Optional[float] = Query(None, ge=0),
+    min_area: Optional[float] = Query(None, ge=0),
+    max_area: Optional[float] = Query(None, ge=0),
+    has_dieu_hoa: bool = False,
+    has_may_giat: bool = False,
+    has_noi_that: bool = False,
+    has_cho_xe: bool = False,
+    lat: Optional[float] = Query(None, ge=10.0, le=11.5),
+    lng: Optional[float] = Query(None, ge=106.0, le=107.5),
+    radius_km: Optional[float] = Query(None, gt=0, le=100),
+):
+    df = _filter_listings(
+        load_listings(),
+        q=q, district=district, min_price=min_price, max_price=max_price,
+        min_area=min_area, max_area=max_area,
+        has_dieu_hoa=has_dieu_hoa, has_may_giat=has_may_giat,
+        has_noi_that=has_noi_that, has_cho_xe=has_cho_xe,
+        lat=lat, lng=lng, radius_km=radius_km,
+    )
+    if df.empty:
+        return {
+            "n": 0, "mean_price": 0.0, "median_price": 0.0, "mean_area": 0.0, "mean_ppm2": 0.0,
+            "districts": [], "price_bins": [], "area_bins": [], "amenities": [], "scatter": [],
+        }
+
+    prices_m = df["price_vnd"].dropna() / 1e6
+    price_bins = [
+        ("< 2 tr", float((prices_m < 2).sum())),
+        ("2 – 3 tr", float(((prices_m >= 2) & (prices_m < 3)).sum())),
+        ("3 – 4 tr", float(((prices_m >= 3) & (prices_m < 4)).sum())),
+        ("4 – 5 tr", float(((prices_m >= 4) & (prices_m < 5)).sum())),
+        ("5 – 7 tr", float(((prices_m >= 5) & (prices_m < 7)).sum())),
+        ("≥ 7 tr", float((prices_m >= 7).sum())),
+    ]
+
+    areas = df["area_m2"].dropna()
+    areas = areas[areas > 0]
+    area_bins = [
+        ("< 20 m²", int((areas < 20).sum())),
+        ("20 – 30 m²", int(((areas >= 20) & (areas < 30)).sum())),
+        ("30 – 40 m²", int(((areas >= 30) & (areas < 40)).sum())),
+        ("40 – 60 m²", int(((areas >= 40) & (areas < 60)).sum())),
+        ("≥ 60 m²", int((areas >= 60).sum())),
+    ]
+
+    amenity_cols = [
+        ("has_dieu_hoa", "Điều hòa / máy lạnh"),
+        ("has_may_giat", "Máy giặt"),
+        ("has_noi_that", "Nội thất"),
+        ("has_cho_xe", "Chỗ để xe"),
+    ]
+    amenities = []
+    n_total = len(df)
+    for col, label in amenity_cols:
+        if col in df:
+            has_mask = df[col].fillna(False).astype(bool)
+            cnt = int(has_mask.sum())
+            avg_with = float(df.loc[has_mask, "price_vnd"].mean()) if cnt > 0 else None
+            avg_without = float(df.loc[~has_mask, "price_vnd"].mean()) if (n_total - cnt) > 0 else None
+            amenities.append({
+                "key": col,
+                "label": label,
+                "count": cnt,
+                "pct": round(cnt * 100.0 / n_total, 1) if n_total else 0.0,
+                "avg_price_with": round(avg_with, -3) if avg_with is not None else None,
+                "avg_price_without": round(avg_without, -3) if avg_without is not None else None,
+            })
+
+    valid_scatter = df[(df["area_m2"] > 0) & (df["area_m2"] <= 150) & (df["price_vnd"] > 0) & (df["price_vnd"] <= 25e6)]
+    if len(valid_scatter) > 250:
+        valid_scatter = valid_scatter.sample(250, random_state=42)
+    scatter = [
+        {
+            "area_m2": float(r["area_m2"]),
+            "price_m": round(float(r["price_vnd"]) / 1e6, 2),
+            "district": str(r.get("district") or ""),
+        }
+        for _, r in valid_scatter.iterrows()
+    ]
+
+    ppm2_series = df["price_per_m2"].dropna()
+    ppm2_series = ppm2_series[ppm2_series > 0]
+
+    return {
+        "n": int(n_total),
+        "mean_price": float(df["price_vnd"].mean()),
+        "median_price": float(df["price_vnd"].median()),
+        "mean_area": float(areas.mean()) if len(areas) else 0.0,
+        "mean_ppm2": float(ppm2_series.mean()) if len(ppm2_series) else 0.0,
+        "districts": district_stats(df),
+        "price_bins": [{"label": k, "count": int(v)} for k, v in price_bins],
+        "area_bins": [{"label": k, "count": v} for k, v in area_bins],
+        "amenities": amenities,
+        "scatter": scatter,
+    }
+
 @app.get("/api/listings")
 def listings(district: Optional[str] = None, limit: int = Query(500, ge=1, le=3000)):
     df = load_listings()
@@ -204,27 +327,24 @@ def _text_score(query_norm: str, hay_norm: str) -> float:
     best_sim = max((SequenceMatcher(None, query_norm, w).ratio() for w in hay_norm.split()), default=0.0)
     return best_sim if best_sim >= 0.65 else 0.0
 
-@app.get("/api/search")
-def search(
-    q: Optional[str] = Query(None, max_length=120),
-    district: Optional[str] = Query(None, max_length=60),
-    min_price: Optional[float] = Query(None, ge=0),
-    max_price: Optional[float] = Query(None, ge=0),
-    min_area: Optional[float] = Query(None, ge=0),
-    max_area: Optional[float] = Query(None, ge=0),
+def _filter_listings(
+    df: pd.DataFrame,
+    q: Optional[str] = None,
+    district: Optional[str] = None,
+    min_price: Optional[float] = None,
+    max_price: Optional[float] = None,
+    min_area: Optional[float] = None,
+    max_area: Optional[float] = None,
     has_dieu_hoa: bool = False,
     has_may_giat: bool = False,
     has_noi_that: bool = False,
     has_cho_xe: bool = False,
-    lat: Optional[float] = Query(None, ge=10.0, le=11.5),
-    lng: Optional[float] = Query(None, ge=106.0, le=107.5),
-    radius_km: Optional[float] = Query(None, gt=0, le=100),
-    sort: str = Query("relevance"),
-    limit: int = Query(60, ge=1, le=500),
-):
-    df = load_listings()
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+    radius_km: Optional[float] = None,
+) -> pd.DataFrame:
     if df.empty:
-        return {"total": 0, "items": []}
+        return df
     df = df.copy()
 
     q_norm = _norm_text(q) if q and q.strip() else ""
@@ -249,68 +369,99 @@ def search(
 
     if not has_any_filter:
         df["match_pct"] = 100
-    else:
-        scores = []
-        for _, row in df.iterrows():
-            pts = 0.0
-            max_pts = 0.0
+        return df
 
-            if q_norm:
-                max_pts += 2.0
-                hay = _norm_text(f"{row.get('title', '')} {row.get('address', '')} {row.get('district', '')}")
-                pts += 2.0 * _text_score(q_norm, hay)
+    scores = []
+    for _, row in df.iterrows():
+        pts = 0.0
+        max_pts = 0.0
 
-            if dist_norm:
-                max_pts += 1.5
-                r_dist = _norm_text(row.get("district", ""))
-                if r_dist == dist_norm:
-                    pts += 1.5
-                elif dist_norm in r_dist or r_dist in dist_norm:
-                    pts += 1.25
+        if q_norm:
+            max_pts += 2.0
+            hay = _norm_text(f"{row.get('title', '')} {row.get('address', '')} {row.get('district', '')}")
+            pts += 2.0 * _text_score(q_norm, hay)
 
-            if has_price_filter:
-                max_pts += 1.5
-                p = float(row.get("price_vnd") or 0)
-                lo = min_price if min_price is not None else 0.0
-                hi = max_price if max_price is not None else float("inf")
-                if lo <= p <= hi:
-                    pts += 1.5
-                elif p < lo and lo > 0 and p >= lo * 0.7:
-                    pts += 1.5 * max(0.3, 1.0 - (lo - p) / (0.3 * lo))
-                elif hi < float("inf") and p > hi and p <= hi * 1.3:
-                    pts += 1.5 * max(0.3, 1.0 - (p - hi) / (0.3 * hi))
+        if dist_norm:
+            max_pts += 1.5
+            r_dist = _norm_text(row.get("district", ""))
+            if r_dist == dist_norm:
+                pts += 1.5
+            elif dist_norm in r_dist or r_dist in dist_norm:
+                pts += 1.25
 
-            if has_area_filter:
-                max_pts += 1.0
-                a = float(row.get("area_m2") or 0)
-                lo_a = min_area if (min_area is not None and min_area > 0) else 0.0
-                hi_a = max_area if (max_area is not None and max_area > 0) else float("inf")
-                if a <= 0:
-                    pts += 0.25
-                elif lo_a <= a <= hi_a:
-                    pts += 1.0
-                elif a < lo_a and lo_a > 0 and a >= lo_a * 0.7:
-                    pts += 1.0 * max(0.3, 1.0 - (lo_a - a) / (0.3 * lo_a))
-                elif hi_a < float("inf") and a > hi_a and a <= hi_a * 1.3:
-                    pts += 1.0 * max(0.3, 1.0 - (a - hi_a) / (0.3 * hi_a))
+        if has_price_filter:
+            max_pts += 1.5
+            p = float(row.get("price_vnd") or 0)
+            lo = min_price if min_price is not None else 0.0
+            hi = max_price if max_price is not None else float("inf")
+            if lo <= p <= hi:
+                pts += 1.5
+            elif p < lo and lo > 0 and p >= lo * 0.7:
+                pts += 1.5 * max(0.3, 1.0 - (lo - p) / (0.3 * lo))
+            elif hi < float("inf") and p > hi and p <= hi * 1.3:
+                pts += 1.5 * max(0.3, 1.0 - (p - hi) / (0.3 * hi))
 
-            for col in active_amenities:
-                max_pts += 0.5
-                if bool(row.get(col)):
-                    pts += 0.5
+        if has_area_filter:
+            max_pts += 1.0
+            a = float(row.get("area_m2") or 0)
+            lo_a = min_area if (min_area is not None and min_area > 0) else 0.0
+            hi_a = max_area if (max_area is not None and max_area > 0) else float("inf")
+            if a <= 0:
+                pts += 0.25
+            elif lo_a <= a <= hi_a:
+                pts += 1.0
+            elif a < lo_a and lo_a > 0 and a >= lo_a * 0.7:
+                pts += 1.0 * max(0.3, 1.0 - (lo_a - a) / (0.3 * lo_a))
+            elif hi_a < float("inf") and a > hi_a and a <= hi_a * 1.3:
+                pts += 1.0 * max(0.3, 1.0 - (a - hi_a) / (0.3 * hi_a))
 
-            if radius_km is not None and row.get("distance_km") is not None:
-                max_pts += 1.0
-                d_km = float(row["distance_km"])
-                if d_km <= radius_km:
-                    pts += 1.0
-                elif d_km <= radius_km * 1.35:
-                    pts += 0.4
+        for col in active_amenities:
+            max_pts += 0.5
+            if bool(row.get(col)):
+                pts += 0.5
 
-            scores.append(int(round(100.0 * pts / max_pts)) if max_pts > 0 else 100)
+        if radius_km is not None and row.get("distance_km") is not None:
+            max_pts += 1.0
+            d_km = float(row["distance_km"])
+            if d_km <= radius_km:
+                pts += 1.0
+            elif d_km <= radius_km * 1.35:
+                pts += 0.4
 
-        df["match_pct"] = scores
-        df = df[df["match_pct"] >= 45]
+        scores.append(int(round(100.0 * pts / max_pts)) if max_pts > 0 else 100)
+
+    df["match_pct"] = scores
+    return df[df["match_pct"] >= 45]
+
+
+@app.get("/api/search")
+def search(
+    q: Optional[str] = Query(None, max_length=120),
+    district: Optional[str] = Query(None, max_length=60),
+    min_price: Optional[float] = Query(None, ge=0),
+    max_price: Optional[float] = Query(None, ge=0),
+    min_area: Optional[float] = Query(None, ge=0),
+    max_area: Optional[float] = Query(None, ge=0),
+    has_dieu_hoa: bool = False,
+    has_may_giat: bool = False,
+    has_noi_that: bool = False,
+    has_cho_xe: bool = False,
+    lat: Optional[float] = Query(None, ge=10.0, le=11.5),
+    lng: Optional[float] = Query(None, ge=106.0, le=107.5),
+    radius_km: Optional[float] = Query(None, gt=0, le=100),
+    sort: str = Query("relevance"),
+    limit: int = Query(60, ge=1, le=500),
+):
+    df = _filter_listings(
+        load_listings(),
+        q=q, district=district, min_price=min_price, max_price=max_price,
+        min_area=min_area, max_area=max_area,
+        has_dieu_hoa=has_dieu_hoa, has_may_giat=has_may_giat,
+        has_noi_that=has_noi_that, has_cho_xe=has_cho_xe,
+        lat=lat, lng=lng, radius_km=radius_km,
+    )
+    if df.empty:
+        return {"total": 0, "items": []}
 
     if sort == "price_desc":
         df = df.sort_values(["price_vnd", "match_pct"], ascending=[False, False])

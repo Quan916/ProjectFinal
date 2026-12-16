@@ -20,6 +20,27 @@ async function api(path, opts) {
 }
 
 let map = null, markersLayer = null, markerMap = new Map();
+const chartInstances = {};
+let analyticsLoaded = false;
+
+function switchTab(tabName, { skipAutoLoad = false } = {}) {
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    const active = btn.dataset.tab === tabName;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  document.querySelectorAll(".tab-panel").forEach((panel) => {
+    const active = panel.id === `panel-${tabName}`;
+    panel.hidden = !active;
+    panel.classList.toggle("active", active);
+  });
+  if (tabName === "search" && map) {
+    setTimeout(() => map.invalidateSize(), 50);
+  }
+  if (tabName === "analytics" && !analyticsLoaded && !skipAutoLoad) {
+    loadAnalytics($("analytics-district") ? $("analytics-district").value : "");
+  }
+}
 
 function initMap() {
   if (typeof L === "undefined") {
@@ -149,34 +170,218 @@ function renderResults(res) {
   renderMapResults(items);
 }
 
-function renderStats(s) {
-  const bars = $("bars"); bars.replaceChildren();
-  if (!s.n) { $("stats-sum").textContent = "Chưa có dữ liệu (data/phongtro_clean.csv)."; return; }
-  $("stats-sum").textContent = `${s.n} phòng · giá trung bình ${fmtM(s.mean_price)} triệu · diện tích trung bình ${s.mean_area.toFixed(0)} m²`;
-  const max = Math.max(...s.districts.map((d) => d.mean_price));
-  s.districts.slice(0, 12).forEach((d) => {
-    const row = document.createElement("div"); row.className = "bar";
-    const name = document.createElement("span"); name.textContent = d.district;
-    const track = document.createElement("div"); track.className = "track";
-    const fill = document.createElement("div"); fill.className = "fill"; fill.style.width = `${(d.mean_price / max) * 100}%`;
-    track.append(fill);
-    const val = document.createElement("span"); val.className = "val"; val.textContent = `${fmtM(d.mean_price)} tr (${d.count})`;
-    row.append(name, track, val); bars.append(row);
+function chartColors() {
+  const cs = getComputedStyle(document.documentElement);
+  return {
+    text: cs.getPropertyValue("--text").trim() || "#1c2330",
+    muted: cs.getPropertyValue("--muted").trim() || "#657084",
+    line: cs.getPropertyValue("--line").trim() || "#e3e7ee",
+    brand: cs.getPropertyValue("--brand").trim() || "#1f6feb",
+    ok: cs.getPropertyValue("--ok").trim() || "#1a7f4b",
+    warn: cs.getPropertyValue("--warn").trim() || "#b26a00",
+  };
+}
+
+function makeChart(canvasId, config) {
+  if (typeof Chart === "undefined") return;
+  if (chartInstances[canvasId]) chartInstances[canvasId].destroy();
+  const el = $(canvasId);
+  if (!el) return;
+  chartInstances[canvasId] = new Chart(el, config);
+}
+
+function renderAnalytics(a) {
+  if (!a || !a.n) {
+    $("kpi-n").textContent = "0";
+    $("kpi-mean-price").textContent = "—";
+    $("kpi-median-price").textContent = "—";
+    $("kpi-mean-area").textContent = "—";
+    $("kpi-mean-ppm2").textContent = "—";
+    $("kpi-districts").textContent = "0";
+    $("stats-sum").textContent = "Không có dữ liệu phù hợp với bộ lọc hiện tại.";
+    $("district-table-body").replaceChildren();
+    Object.keys(chartInstances).forEach((id) => {
+      if (chartInstances[id]) {
+        chartInstances[id].destroy();
+        delete chartInstances[id];
+      }
+    });
+    return;
+  }
+
+  $("kpi-n").textContent = fmtN(a.n);
+  $("kpi-mean-price").textContent = `${fmtM(a.mean_price)} tr`;
+  $("kpi-median-price").textContent = `${fmtM(a.median_price)} tr`;
+  $("kpi-mean-area").textContent = `${a.mean_area.toFixed(1)} m²`;
+  $("kpi-mean-ppm2").textContent = `${fmtN(a.mean_ppm2 / 1000)}k`;
+  $("kpi-districts").textContent = fmtN((a.districts || []).length);
+  $("stats-sum").textContent = `${fmtN(a.n)} phòng · giá trung bình ${fmtM(a.mean_price)} triệu · trung vị ${fmtM(a.median_price)} triệu`;
+
+  const tbody = $("district-table-body");
+  tbody.replaceChildren();
+  (a.districts || []).forEach((d) => {
+    const tr = document.createElement("tr");
+    const tdName = document.createElement("td"); tdName.textContent = d.district;
+    const tdCnt = document.createElement("td"); tdCnt.textContent = fmtN(d.count);
+    const tdMean = document.createElement("td"); tdMean.textContent = fmtM(d.mean_price);
+    const tdMed = document.createElement("td"); tdMed.textContent = fmtM(d.median_price);
+    const tdPpm2 = document.createElement("td"); tdPpm2.textContent = fmtN(d.mean_ppm2 / 1000);
+    tr.append(tdName, tdCnt, tdMean, tdMed, tdPpm2);
+    tbody.append(tr);
+  });
+
+  if (typeof Chart === "undefined") {
+    const n = $("chart-note"); n.hidden = false;
+    n.textContent = "Không tải được thư viện biểu đồ Chart.js (cần Internet). Bảng thống kê bên dưới vẫn hiển thị đầy đủ.";
+    return;
+  }
+
+  const c = chartColors();
+  const baseScales = {
+    x: { ticks: { color: c.muted }, grid: { color: c.line } },
+    y: { ticks: { color: c.muted }, grid: { color: c.line } },
+  };
+  const top12 = (a.districts || []).slice(0, 12);
+
+  makeChart("chart-district-price", {
+    type: "bar",
+    data: {
+      labels: top12.map((d) => d.district),
+      datasets: [
+        { label: "Giá TB (tr)", data: top12.map((d) => +(d.mean_price / 1e6).toFixed(2)), backgroundColor: c.brand, borderRadius: 5 },
+        { label: "Trung vị (tr)", data: top12.map((d) => +(d.median_price / 1e6).toFixed(2)), backgroundColor: c.ok, borderRadius: 5 },
+      ],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { labels: { color: c.text } } },
+      scales: baseScales,
+    },
+  });
+
+  makeChart("chart-district-count", {
+    type: "bar",
+    data: {
+      labels: top12.map((d) => d.district),
+      datasets: [{ label: "Số lượng phòng", data: top12.map((d) => d.count), backgroundColor: c.warn, borderRadius: 5 }],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: baseScales,
+    },
+  });
+
+  makeChart("chart-price-dist", {
+    type: "bar",
+    data: {
+      labels: (a.price_bins || []).map((b) => b.label),
+      datasets: [{ label: "Số phòng", data: (a.price_bins || []).map((b) => b.count), backgroundColor: c.brand, borderRadius: 6 }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: baseScales,
+    },
+  });
+
+  makeChart("chart-area-dist", {
+    type: "bar",
+    data: {
+      labels: (a.area_bins || []).map((b) => b.label),
+      datasets: [{ label: "Số phòng", data: (a.area_bins || []).map((b) => b.count), backgroundColor: c.ok, borderRadius: 6 }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: baseScales,
+    },
+  });
+
+  makeChart("chart-scatter", {
+    type: "scatter",
+    data: {
+      datasets: [{
+        label: "Phòng trọ",
+        data: (a.scatter || []).map((p) => ({ x: p.area_m2, y: p.price_m, district: p.district })),
+        backgroundColor: "rgba(31, 111, 235, 0.55)",
+        pointRadius: 4,
+      }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: (ctx) => {
+              const raw = ctx.raw;
+              return `${raw.district ? raw.district + ": " : ""}${raw.x} m² – ${raw.y} tr`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: { title: { display: true, text: "Diện tích (m²)", color: c.muted }, ticks: { color: c.muted }, grid: { color: c.line } },
+        y: { title: { display: true, text: "Giá thuê (triệu)", color: c.muted }, ticks: { color: c.muted }, grid: { color: c.line } },
+      },
+    },
+  });
+
+  const ams = a.amenities || [];
+  makeChart("chart-amenities", {
+    type: "bar",
+    data: {
+      labels: ams.map((x) => `${x.label} (${x.pct}%)`),
+      datasets: [
+        { label: "Có tiện ích (tr)", data: ams.map((x) => x.avg_price_with ? +(x.avg_price_with / 1e6).toFixed(2) : 0), backgroundColor: c.brand, borderRadius: 5 },
+        { label: "Không có (tr)", data: ams.map((x) => x.avg_price_without ? +(x.avg_price_without / 1e6).toFixed(2) : 0), backgroundColor: c.muted, borderRadius: 5 },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { labels: { color: c.text } } },
+      scales: baseScales,
+    },
   });
 }
 
+let cachedMeta = null;
+
+async function loadAnalytics(district = "") {
+  const qs = district ? `?district=${encodeURIComponent(district)}` : "";
+  $("analytics-scope").textContent = district
+    ? `Đang phân tích riêng: ${district}`
+    : "Đang hiển thị toàn bộ khu vực";
+  try {
+    const analytics = await api(`/api/analytics${qs}`);
+    analyticsLoaded = true;
+    renderAnalytics(analytics);
+  } catch (e) {
+    $("stats-sum").textContent = `Không tải được dữ liệu phân tích: ${e.message}`;
+  }
+}
+
 function fillSelect(sel, values) {
+  while (sel.options.length > 1) sel.remove(1);
   values.forEach((v) => { const o = document.createElement("option"); o.value = v; o.textContent = v; sel.append(o); });
 }
 
-function buildSearchParams() {
+function buildFilterParams() {
   const p = new URLSearchParams();
   const q = $("q").value.trim();
   const district = $("district").value;
   const minP = parseFloat($("min_price").value);
   const maxP = parseFloat($("max_price").value);
   const minA = parseFloat($("min_area").value);
-  const sort = $("sort").value;
 
   if (q) p.set("q", q);
   if (district) p.set("district", district);
@@ -187,7 +392,12 @@ function buildSearchParams() {
   if ($("may_giat").checked) p.set("has_may_giat", "true");
   if ($("noi_that").checked) p.set("has_noi_that", "true");
   if ($("cho_xe").checked) p.set("has_cho_xe", "true");
-  p.set("sort", sort);
+  return p;
+}
+
+function buildSearchParams() {
+  const p = buildFilterParams();
+  p.set("sort", $("sort").value);
   return p;
 }
 
@@ -210,10 +420,56 @@ function resetFilters() {
   runSearch();
 }
 
+async function refreshData() {
+  const btn = $("refresh-btn");
+  const badge = $("status");
+  const err = $("error");
+  if (err) err.hidden = true;
+  btn.disabled = true;
+  btn.textContent = "Đang cập nhật…";
+  badge.textContent = "Đang lấy dữ liệu từ LeaseMap…";
+  badge.className = "badge badge-wait";
+
+  try {
+    const res = await api("/api/refresh", { method: "POST" });
+    const meta = await api("/api/meta");
+    cachedMeta = meta;
+    const prevD = $("district").value, prevAD = $("analytics-district").value;
+    fillSelect($("district"), meta.districts);
+    fillSelect($("analytics-district"), meta.districts);
+    $("district").value = prevD;
+    $("analytics-district").value = prevAD;
+
+    badge.textContent = `Đã cập nhật (${fmtN(res.n_listings)} phòng)`;
+    badge.className = "badge badge-ok";
+
+    await runSearch();
+    if (analyticsLoaded) {
+      await loadAnalytics($("analytics-district").value);
+    }
+  } catch (e) {
+    badge.textContent = "Cập nhật thất bại";
+    badge.title = e.message;
+    badge.className = "badge badge-bad";
+    if (err) {
+      err.textContent = e.message;
+      err.hidden = false;
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Cập nhật dữ liệu";
+  }
+}
+
 async function init() {
   initMap();
   $("form").addEventListener("submit", runSearch);
+  $("analytics-district").addEventListener("change", (e) => loadAnalytics(e.target.value));
   $("reset-btn").addEventListener("click", resetFilters);
+  $("refresh-btn").addEventListener("click", refreshData);
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
 
   const badge = $("status");
   try {
@@ -225,9 +481,10 @@ async function init() {
     const e = $("error"); e.textContent = "Hãy chạy backend: uvicorn app:app --port 8000 (trong thư mục backend/)."; e.hidden = false;
     return;
   }
-  const [meta, stats] = await Promise.all([api("/api/meta"), api("/api/stats")]);
+  const meta = await api("/api/meta");
+  cachedMeta = meta;
   fillSelect($("district"), meta.districts);
-  renderStats(stats);
+  fillSelect($("analytics-district"), meta.districts);
   await runSearch();
 }
 init();
