@@ -14,6 +14,9 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+from sklearn.preprocessing import StandardScaler
 
 log = logging.getLogger("phongtro")
 logging.basicConfig(level=logging.INFO)
@@ -213,6 +216,7 @@ def analytics(
         return {
             "n": 0, "mean_price": 0.0, "median_price": 0.0, "mean_area": 0.0, "mean_ppm2": 0.0,
             "districts": [], "price_bins": [], "area_bins": [], "amenities": [], "scatter": [],
+            "kmeans": {"n": 0, "silhouette": None, "clusters": [], "points": []},
         }
 
     prices_m = df["price_vnd"].dropna() / 1e6
@@ -284,6 +288,85 @@ def analytics(
         "area_bins": [{"label": k, "count": v} for k, v in area_bins],
         "amenities": amenities,
         "scatter": scatter,
+        "kmeans": _kmeans_clusters(df),
+    }
+
+
+def _kmeans_clusters(df: pd.DataFrame) -> dict:
+    """Phân cụm K-Means (k=3) trên log(giá/m²), log(diện tích) và khoảng cách tới trung tâm."""
+    empty_res = {"n": 0, "silhouette": None, "clusters": [], "points": []}
+    if df.empty:
+        return empty_res
+
+    def _valid_subset(frame: pd.DataFrame) -> pd.DataFrame:
+        m = (
+            frame["area_m2"].notna() & (frame["area_m2"] > 0)
+            & frame["price_vnd"].notna() & (frame["price_vnd"] > 0)
+            & frame["lat"].notna() & frame["lng"].notna()
+        )
+        return frame.loc[m].copy()
+
+    sub = df[df["is_valid_data"].fillna(False).astype(bool)] if "is_valid_data" in df else df
+    valid = _valid_subset(sub)
+    if len(valid) < 10:
+        valid = _valid_subset(df)
+    if len(valid) < 3:
+        return {"n": int(len(valid)), "silhouette": None, "clusters": [], "points": []}
+
+    valid["_ppm2"] = np.where(
+        valid.get("price_per_m2", pd.Series(0, index=valid.index)).fillna(0) > 0,
+        valid["price_per_m2"],
+        valid["price_vnd"] / valid["area_m2"],
+    )
+    dist_km = _haversine_series(10.7725, 106.6980, valid["lat"], valid["lng"])
+    features = np.column_stack([
+        np.log(valid["_ppm2"].to_numpy(dtype=float)),
+        np.log(valid["area_m2"].to_numpy(dtype=float)),
+        dist_km.to_numpy(dtype=float),
+    ])
+    z = StandardScaler().fit_transform(features)
+    labels = KMeans(n_clusters=3, n_init=10, random_state=42).fit_predict(z)
+    valid["_cum"] = labels
+
+    sil = round(float(silhouette_score(z, labels)), 3) if len(valid) >= 4 and len(set(labels)) > 1 else None
+
+    clusters = []
+    for k, grp in valid.groupby("_cum"):
+        clusters.append({
+            "cluster": int(k),
+            "count": int(len(grp)),
+            "median_price_m": round(float(grp["price_vnd"].median() / 1e6), 1),
+            "median_area": round(float(grp["area_m2"].median()), 1),
+            "median_ppm2_k": round(float(grp["_ppm2"].median() / 1e3), 1),
+        })
+
+    if len(clusters) == 3:
+        high_price = max(clusters, key=lambda c: c["median_price_m"])
+        rem = [c for c in clusters if c is not high_price]
+        large_low = max(rem, key=lambda c: c["median_area"])
+        small_cheap = [c for c in rem if c is not large_low][0]
+        high_price["label"] = "Phân khúc giá cao"
+        large_low["label"] = "Diện tích lớn, đơn giá/m² thấp"
+        small_cheap["label"] = "Phòng nhỏ, giá rẻ"
+    else:
+        for c in clusters:
+            c["label"] = f"Cụm {c['cluster']}"
+
+    sample = valid.sample(480, random_state=42) if len(valid) > 480 else valid
+    points = [
+        {
+            "x": round(float(r["area_m2"]), 1),
+            "y": round(float(r["price_vnd"]) / 1e6, 2),
+            "cluster": int(r["_cum"]),
+            "district": str(r.get("district") or ""),
+        }
+        for _, r in sample.iterrows()
+    ]
+    return {
+        "n": int(len(valid)),
+        "silhouette": sil,
+        "clusters": clusters,
+        "points": points,
     }
 
 @app.get("/api/listings")
@@ -440,8 +523,8 @@ def search(
     district: Optional[str] = Query(None, max_length=60),
     min_price: Optional[float] = Query(None, ge=0),
     max_price: Optional[float] = Query(None, ge=0),
-    min_area: Optional[float] = Query(None, ge=0),
-    max_area: Optional[float] = Query(None, ge=0),
+    min_area: Optional[float] = Query(None, gt=0),
+    max_area: Optional[float] = Query(None, gt=0),
     has_dieu_hoa: bool = False,
     has_may_giat: bool = False,
     has_noi_that: bool = False,
@@ -452,6 +535,10 @@ def search(
     sort: str = Query("relevance"),
     limit: int = Query(60, ge=1, le=500),
 ):
+    if min_price is not None and max_price is not None and min_price > max_price:
+        raise HTTPException(status_code=422, detail="Giá tối thiểu phải nhỏ hơn hoặc bằng giá tối đa.")
+    if min_area is not None and max_area is not None and min_area > max_area:
+        raise HTTPException(status_code=422, detail="Diện tích tối thiểu phải nhỏ hơn hoặc bằng diện tích tối đa.")
     df = _filter_listings(
         load_listings(),
         q=q, district=district, min_price=min_price, max_price=max_price,
@@ -481,11 +568,13 @@ def search(
     items = json.loads(df[cols].to_json(orient="records", force_ascii=False))
 
     if _predictor is not None:
-        for it in items:
-            if (it.get("area_m2") or 0) >= 5 and it.get("lat") is not None and it.get("lng") is not None:
+        feat_cols = [c for c in ("area_m2", "lat", "lng", "district", "room_type", "has_dieu_hoa", "has_may_giat", "has_noi_that", "has_cho_xe") if c in df]
+        feat_rows = json.loads(df[feat_cols].to_json(orient="records", force_ascii=False))
+        for it, feat in zip(items, feat_rows):
+            if (feat.get("area_m2") or 0) >= 5 and feat.get("lat") is not None and feat.get("lng") is not None:
                 try:
                     with _model_lock:
-                        pred_p, _ = _predictor.predict_price(it)
+                        pred_p, _ = _predictor.predict_price(feat)
                     it["predicted_price_vnd"] = round(pred_p, -3)
                 except Exception:
                     pass

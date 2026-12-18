@@ -58,11 +58,29 @@ function initMap() {
 
 function tierColor(p, q1, q2) { return p <= q1 ? "#2e9e6b" : p <= q2 ? "#e0a100" : "#d6453d"; }
 
+function dnnDiffInfo(actualVnd, predVnd) {
+  const diffPct = ((actualVnd - predVnd) / predVnd) * 100;
+  if (diffPct <= -5) {
+    return { cls: "good", text: `Rẻ hơn DNN ${Math.abs(diffPct).toFixed(1)}%` };
+  }
+  if (diffPct >= 5) {
+    return { cls: "high", text: `Cao hơn DNN ${diffPct.toFixed(1)}%` };
+  }
+  const sign = diffPct >= 0 ? "+" : "";
+  return { cls: "good", text: `Sát giá DNN (${sign}${diffPct.toFixed(1)}%)` };
+}
+
 function popupNode(it) {
   const box = document.createElement("div");
   const areaTxt = it.area_m2 > 0 ? `${it.area_m2} m²` : "Chưa rõ m²";
   const b = document.createElement("b"); b.textContent = `${fmtM(it.price_vnd)} triệu · ${areaTxt}`;
   box.append(b, document.createElement("br"));
+  if (it.predicted_price_vnd > 0 && it.price_vnd > 0) {
+    const info = dnnDiffInfo(it.price_vnd, it.predicted_price_vnd);
+    const dnnLine = document.createElement("span");
+    dnnLine.textContent = `DNN dự đoán: ${fmtM(it.predicted_price_vnd)} tr (${info.text})`;
+    box.append(dnnLine, document.createElement("br"));
+  }
   box.append(document.createTextNode(it.address || it.title || ""));
   if (it.url && /^https?:\/\//i.test(it.url)) {
     box.append(document.createElement("br"));
@@ -140,6 +158,16 @@ function renderResults(res) {
       m.textContent = "Khớp 100%";
       tags.append(m);
     }
+    if (it.predicted_price_vnd > 0 && it.price_vnd > 0) {
+      const predTag = document.createElement("span");
+      predTag.className = "tag";
+      predTag.textContent = `DNN dự đoán: ${fmtM(it.predicted_price_vnd)} tr`;
+      const info = dnnDiffInfo(it.price_vnd, it.predicted_price_vnd);
+      const cmpTag = document.createElement("span");
+      cmpTag.className = `tag ${info.cls}`;
+      cmpTag.textContent = info.text;
+      tags.append(predTag, cmpTag);
+    }
 
     const actions = document.createElement("div"); actions.className = "room-actions";
     if (it.lat != null && it.lng != null && map) {
@@ -200,6 +228,8 @@ function renderAnalytics(a) {
     $("kpi-districts").textContent = "0";
     $("stats-sum").textContent = "Không có dữ liệu phù hợp với bộ lọc hiện tại.";
     $("district-table-body").replaceChildren();
+    $("kmeans-meta").textContent = "Không đủ dữ liệu";
+    $("kmeans-table-body").replaceChildren();
     Object.keys(chartInstances).forEach((id) => {
       if (chartInstances[id]) {
         chartInstances[id].destroy();
@@ -352,6 +382,74 @@ function renderAnalytics(a) {
       scales: baseScales,
     },
   });
+
+  renderKmeans(a.kmeans, c);
+}
+
+function renderKmeans(km, c) {
+  const tbody = $("kmeans-table-body");
+  tbody.replaceChildren();
+  if (!km || !km.clusters || !km.clusters.length) {
+    $("kmeans-meta").textContent = "Cần tối thiểu 3 phòng hợp lệ";
+    if (chartInstances["chart-kmeans"]) {
+      chartInstances["chart-kmeans"].destroy();
+      delete chartInstances["chart-kmeans"];
+    }
+    return;
+  }
+
+  const silTxt = km.silhouette != null ? ` · Silhouette = ${km.silhouette}` : "";
+  $("kmeans-meta").textContent = `${fmtN(km.n)} phòng hợp lệ${silTxt}`;
+
+  const palette = ["#1f6feb", "#e67700", "#1a7f4b"];
+  const bgPalette = ["rgba(31, 111, 235, 0.65)", "rgba(230, 119, 0, 0.65)", "rgba(26, 127, 75, 0.65)"];
+
+  km.clusters.forEach((cl, idx) => {
+    const tr = document.createElement("tr");
+    const tdId = document.createElement("td");
+    const dot = document.createElement("span");
+    dot.style.cssText = `display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:${palette[cl.cluster % palette.length]}`;
+    tdId.append(dot, document.createTextNode(`Cụm ${cl.cluster}`));
+    const tdLbl = document.createElement("td"); tdLbl.textContent = cl.label || "";
+    const tdCnt = document.createElement("td"); tdCnt.textContent = fmtN(cl.count);
+    const tdPrice = document.createElement("td"); tdPrice.textContent = cl.median_price_m.toFixed(1);
+    const tdArea = document.createElement("td"); tdArea.textContent = cl.median_area.toFixed(1);
+    const tdPpm2 = document.createElement("td"); tdPpm2.textContent = cl.median_ppm2_k.toFixed(1);
+    tr.append(tdId, tdLbl, tdCnt, tdPrice, tdArea, tdPpm2);
+    tbody.append(tr);
+  });
+
+  const pts = km.points || [];
+  const datasets = km.clusters.map((cl) => ({
+    label: `Cụm ${cl.cluster} (${cl.count})`,
+    data: pts.filter((p) => p.cluster === cl.cluster),
+    backgroundColor: bgPalette[cl.cluster % bgPalette.length],
+    pointRadius: 4,
+  }));
+
+  makeChart("chart-kmeans", {
+    type: "scatter",
+    data: { datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: c.text } },
+        tooltip: {
+          callbacks: {
+            label: (ctx) => {
+              const raw = ctx.raw;
+              return `${ctx.dataset.label} · ${raw.district ? raw.district + ": " : ""}${raw.x} m² – ${raw.y} tr`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: { title: { display: true, text: "Diện tích (m²)", color: c.muted }, ticks: { color: c.muted }, grid: { color: c.line } },
+        y: { title: { display: true, text: "Giá thuê (triệu/tháng)", color: c.muted }, ticks: { color: c.muted }, grid: { color: c.line } },
+      },
+    },
+  });
 }
 
 let cachedMeta = null;
@@ -373,6 +471,116 @@ async function loadAnalytics(district = "") {
 function fillSelect(sel, values) {
   while (sel.options.length > 1) sel.remove(1);
   values.forEach((v) => { const o = document.createElement("option"); o.value = v; o.textContent = v; sel.append(o); });
+}
+
+function syncPriceBounds() {
+  const minEl = $("min_price");
+  const maxEl = $("max_price");
+  if (!minEl || !maxEl) return;
+  minEl.max = maxEl.value !== "" ? maxEl.value : "";
+  maxEl.min = minEl.value !== "" ? minEl.value : "0";
+}
+
+function validateNumericInputs() {
+  const minEl = $("min_price");
+  const maxEl = $("max_price");
+  const areaEl = $("min_area");
+  const err = $("error");
+
+  [minEl, maxEl, areaEl].forEach((el) => el && el.removeAttribute("aria-invalid"));
+
+  const minRaw = minEl.value.trim();
+  const maxRaw = maxEl.value.trim();
+  const areaRaw = areaEl.value.trim();
+
+  const minP = minRaw === "" ? null : parseFloat(minRaw);
+  const maxP = maxRaw === "" ? null : parseFloat(maxRaw);
+  const minA = areaRaw === "" ? null : parseFloat(areaRaw);
+
+  const msgs = [];
+  if (minP !== null && (!isFinite(minP) || minP < 0)) {
+    minEl.setAttribute("aria-invalid", "true");
+    msgs.push("Giá tối thiểu không được âm.");
+  }
+  if (maxP !== null && (!isFinite(maxP) || maxP < 0)) {
+    maxEl.setAttribute("aria-invalid", "true");
+    msgs.push("Giá tối đa không được âm.");
+  }
+  if (minP !== null && maxP !== null && isFinite(minP) && isFinite(maxP) && minP > maxP) {
+    minEl.setAttribute("aria-invalid", "true");
+    maxEl.setAttribute("aria-invalid", "true");
+    msgs.push("Giá tối thiểu phải nhỏ hơn hoặc bằng giá tối đa.");
+  }
+  if (minA !== null && (!isFinite(minA) || minA <= 0)) {
+    areaEl.setAttribute("aria-invalid", "true");
+    msgs.push("Diện tích tối thiểu phải luôn dương (> 0).");
+  }
+
+  if (msgs.length) {
+    err.textContent = msgs.join(" ");
+    err.hidden = false;
+    return false;
+  }
+  err.hidden = true;
+  return true;
+}
+
+function setupNumericInputGuards() {
+  const minEl = $("min_price");
+  const maxEl = $("max_price");
+  const areaEl = $("min_area");
+
+  const blockInvalidKeys = (ev) => {
+    if (["-", "+", "e", "E"].includes(ev.key)) ev.preventDefault();
+  };
+
+  [minEl, maxEl, areaEl].forEach((el) => {
+    el.addEventListener("keydown", blockInvalidKeys);
+  });
+
+  minEl.addEventListener("input", () => {
+    if (minEl.value !== "" && parseFloat(minEl.value) < 0) minEl.value = "0";
+    syncPriceBounds();
+    validateNumericInputs();
+  });
+
+  maxEl.addEventListener("input", () => {
+    if (maxEl.value !== "" && parseFloat(maxEl.value) < 0) maxEl.value = "0";
+    syncPriceBounds();
+    validateNumericInputs();
+  });
+
+  areaEl.addEventListener("input", () => {
+    if (areaEl.value.includes("-")) areaEl.value = areaEl.value.replace(/-/g, "");
+    if (areaEl.value !== "" && parseFloat(areaEl.value) < 0) areaEl.value = "";
+    validateNumericInputs();
+  });
+
+  minEl.addEventListener("change", () => {
+    const minV = parseFloat(minEl.value);
+    const maxV = parseFloat(maxEl.value);
+    if (isFinite(minV) && minV < 0) minEl.value = "0";
+    if (isFinite(minV) && isFinite(maxV) && minV > maxV) minEl.value = maxEl.value;
+    syncPriceBounds();
+    validateNumericInputs();
+  });
+
+  maxEl.addEventListener("change", () => {
+    const minV = parseFloat(minEl.value);
+    const maxV = parseFloat(maxEl.value);
+    if (isFinite(maxV) && maxV < 0) maxEl.value = "0";
+    if (isFinite(minV) && isFinite(maxV) && maxV < minV) maxEl.value = minEl.value;
+    syncPriceBounds();
+    validateNumericInputs();
+  });
+
+  areaEl.addEventListener("change", () => {
+    if (areaEl.value.trim() !== "") {
+      const a = parseFloat(areaEl.value);
+      if (!isFinite(a) || a <= 0) areaEl.value = "1";
+    }
+    validateNumericInputs();
+  });
 }
 
 function buildFilterParams() {
@@ -403,6 +611,7 @@ function buildSearchParams() {
 
 async function runSearch(ev) {
   if (ev) ev.preventDefault();
+  if (!validateNumericInputs()) return;
   const err = $("error"); err.hidden = true;
   const btn = $("btn"); btn.disabled = true; btn.textContent = "Đang tìm…";
   try {
@@ -417,6 +626,8 @@ async function runSearch(ev) {
 
 function resetFilters() {
   $("form").reset();
+  syncPriceBounds();
+  validateNumericInputs();
   runSearch();
 }
 
@@ -463,6 +674,7 @@ async function refreshData() {
 
 async function init() {
   initMap();
+  setupNumericInputGuards();
   $("form").addEventListener("submit", runSearch);
   $("analytics-district").addEventListener("change", (e) => loadAnalytics(e.target.value));
   $("reset-btn").addEventListener("click", resetFilters);

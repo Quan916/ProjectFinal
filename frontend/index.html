@@ -62,7 +62,7 @@
           </div>
 
           <label>Diện tích tối thiểu (m²)
-            <input id="min_area" type="number" min="0" max="300" step="1" placeholder="Tất cả">
+            <input id="min_area" type="number" min="1" max="300" step="1" placeholder="Tất cả">
           </label>
 
           <fieldset>
@@ -169,6 +169,38 @@
             <span class="muted">có vs. không có</span>
           </div>
           <div class="chart-box"><canvas id="chart-amenities"></canvas></div>
+        </section>
+      </div>
+
+      <div class="charts-grid">
+        <section class="card chart-card">
+          <div class="map-head">
+            <h2>Phân cụm thị trường K-Means (k = 3)</h2>
+            <span id="kmeans-meta" class="muted">Đang tải…</span>
+          </div>
+          <div class="chart-box"><canvas id="chart-kmeans"></canvas></div>
+        </section>
+
+        <section class="card">
+          <div class="map-head">
+            <h2>Tổng hợp 3 cụm K-Means</h2>
+            <span class="muted">trung vị theo cụm</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Cụm</th>
+                  <th>Đặc trưng phân khúc</th>
+                  <th>Số phòng</th>
+                  <th>Giá TV (tr)</th>
+                  <th>DT TV (m²)</th>
+                  <th>Đơn giá (k/m²)</th>
+                </tr>
+              </thead>
+              <tbody id="kmeans-table-body"></tbody>
+            </table>
+          </div>
         </section>
       </div>
 
